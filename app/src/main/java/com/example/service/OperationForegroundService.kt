@@ -11,8 +11,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -122,10 +126,111 @@ object OperationTaskTracker {
   private val lock = Any()
   private val activeTasks = LinkedHashMap<String, ActiveOperationTask>()
   private val lastNotifUpdateMs = AtomicLong(0L)
+  private val lastWakeLockRefreshMs = AtomicLong(0L)
   private val resultNotificationSeq = AtomicInteger(42000)
+
+  private const val WAKE_LOCK_TIMEOUT_MS = 2L * 60L * 60L * 1000L // 2 hours safety cap, refreshed while active
+  private const val WAKE_LOCK_REFRESH_INTERVAL_MS = 10L * 60L * 1000L
+
+  private val wakeGuardLock = Any()
+  @Volatile private var cpuWakeLock: PowerManager.WakeLock? = null
+  @Volatile private var wifiLock: WifiManager.WifiLock? = null
 
   @Volatile
   internal var isServiceRunning: Boolean = false
+
+  /**
+   * Acquires a PARTIAL_WAKE_LOCK (keeps CPU, USB OTG & storage active while screen is OFF/locked)
+   * and a WifiLock (prevents Wi-Fi sleep/throttling for Wireless ADB during lock screen).
+   * Automatically released as soon as all tasks finish or are cancelled.
+   */
+  fun acquireSleepWakeLocks(context: Context, forceRefresh: Boolean = false) {
+    val now = System.currentTimeMillis()
+    if (!forceRefresh && (now - lastWakeLockRefreshMs.get()) < WAKE_LOCK_REFRESH_INTERVAL_MS &&
+      cpuWakeLock?.isHeld == true
+    ) {
+      return
+    }
+    val appCtx = context.applicationContext
+    synchronized(wakeGuardLock) {
+      try {
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null) {
+          val wl = cpuWakeLock ?: pm.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "ADBTools:ActiveProcessWakeLock"
+          ).apply {
+            setReferenceCounted(false)
+            cpuWakeLock = this
+          }
+          wl.acquire(WAKE_LOCK_TIMEOUT_MS)
+        }
+      } catch (_: Exception) {}
+
+      try {
+        val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if (wm != null) {
+          val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+          } else {
+            @Suppress("DEPRECATION")
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+          }
+          val wfl = wifiLock ?: wm.createWifiLock(lockMode, "ADBTools:ActiveProcessWifiLock").apply {
+            setReferenceCounted(false)
+            wifiLock = this
+          }
+          if (!wfl.isHeld) {
+            wfl.acquire()
+          }
+        }
+      } catch (_: Exception) {}
+
+      lastWakeLockRefreshMs.set(now)
+    }
+  }
+
+  fun releaseSleepWakeLocks() {
+    synchronized(wakeGuardLock) {
+      try {
+        cpuWakeLock?.let { if (it.isHeld) it.release() }
+      } catch (_: Exception) {}
+      cpuWakeLock = null
+
+      try {
+        wifiLock?.let { if (it.isHeld) it.release() }
+      } catch (_: Exception) {}
+      wifiLock = null
+
+      lastWakeLockRefreshMs.set(0L)
+    }
+  }
+
+  fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    return try {
+      val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+      pm.isIgnoringBatteryOptimizations(context.packageName)
+    } catch (_: Exception) {
+      true
+    }
+  }
+
+  fun openBatteryOptimizationSettings(context: Context) {
+    try {
+      val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      context.startActivity(intent)
+    } catch (_: Exception) {
+      try {
+        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+          data = Uri.fromParts("package", context.packageName, null)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(fallback)
+      } catch (_: Exception) {}
+    }
+  }
 
   fun ensureChannels(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -136,7 +241,8 @@ object OperationTaskTracker {
       "Proses Berjalan (Upload / Flash / Transfer)",
       NotificationManager.IMPORTANCE_LOW
     ).apply {
-      description = "Menampilkan progres real-time proses yang sedang berjalan di latar belakang dengan tombol Batalkan."
+      description = "Menampilkan progres real-time proses yang sedang berjalan di latar belakang atau saat layar mati/terkunci."
+      lockscreenVisibility = Notification.VISIBILITY_PUBLIC
       setShowBadge(false)
       setSound(null, null)
       enableVibration(false)
@@ -148,6 +254,7 @@ object OperationTaskTracker {
       NotificationManager.IMPORTANCE_DEFAULT
     ).apply {
       description = "Memberi tahu saat proses flash, upload, download, atau instalasi selesai atau dibatalkan."
+      lockscreenVisibility = Notification.VISIBILITY_PUBLIC
       setShowBadge(true)
     }
 
@@ -183,6 +290,7 @@ object OperationTaskTracker {
       )
     }
     lastNotifUpdateMs.set(System.currentTimeMillis())
+    acquireSleepWakeLocks(appCtx, forceRefresh = true)
     dispatchStartOrUpdateService(appCtx, forceStartService = true)
   }
 
@@ -216,6 +324,7 @@ object OperationTaskTracker {
       return
     }
     lastNotifUpdateMs.set(now)
+    acquireSleepWakeLocks(appCtx, forceRefresh = false)
 
     if (isServiceRunning) {
       postOngoingNotification(appCtx)
@@ -256,6 +365,7 @@ object OperationTaskTracker {
     }
 
     if (remainingCount == 0) {
+      releaseSleepWakeLocks()
       stopServiceIfRunning(appCtx)
     } else {
       lastNotifUpdateMs.set(System.currentTimeMillis())
@@ -282,6 +392,7 @@ object OperationTaskTracker {
       )
     }
     if (remainingCount == 0) {
+      releaseSleepWakeLocks()
       stopServiceIfRunning(appCtx)
     } else {
       lastNotifUpdateMs.set(System.currentTimeMillis())
@@ -313,6 +424,7 @@ object OperationTaskTracker {
         "Proses dibatalkan langsung dari notifikasi."
       )
     }
+    releaseSleepWakeLocks()
     stopServiceIfRunning(appCtx)
   }
 
@@ -396,6 +508,7 @@ object OperationTaskTracker {
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setAutoCancel(true)
       .setContentIntent(openPendingIntent)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .setPriority(NotificationCompat.PRIORITY_DEFAULT)
       .setCategory(NotificationCompat.CATEGORY_STATUS)
       .build()
@@ -429,6 +542,7 @@ object OperationTaskTracker {
       .setOnlyAlertOnce(true)
       .setSilent(true)
       .setShowWhen(true)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
       .setPriority(NotificationCompat.PRIORITY_LOW)
       .setCategory(NotificationCompat.CATEGORY_PROGRESS)
@@ -573,8 +687,13 @@ class OperationForegroundService : Service() {
       return START_NOT_STICKY
     }
 
-    // Always enter foreground promptly after startForegroundService() to avoid timeout crash
+    // Ensure CPU & Wi-Fi wake locks are held while any task is active so screen-off/lock never stalls work
     val tasks = OperationTaskTracker.getActiveTasksSnapshot()
+    if (tasks.isNotEmpty()) {
+      OperationTaskTracker.acquireSleepWakeLocks(this, forceRefresh = true)
+    }
+
+    // Always enter foreground promptly after startForegroundService() to avoid timeout crash
     val notification = OperationTaskTracker.buildOngoingNotification(this, tasks)
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -610,6 +729,7 @@ class OperationForegroundService : Service() {
   }
 
   override fun onDestroy() {
+    OperationTaskTracker.releaseSleepWakeLocks()
     OperationTaskTracker.isServiceRunning = false
     super.onDestroy()
   }
@@ -617,6 +737,7 @@ class OperationForegroundService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   private fun stopForegroundGracefully() {
+    OperationTaskTracker.releaseSleepWakeLocks()
     try {
       ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
     } catch (_: Exception) {

@@ -238,6 +238,7 @@ object AdbTlsCertGenerator {
               try {
                 val wifiSocket = net.socketFactory.createSocket()
                 wifiSocket.tcpNoDelay = true
+                wifiSocket.keepAlive = true
                 wifiSocket.soTimeout = readTimeoutMs
                 wifiSocket.connect(addr, minOf(connectTimeoutMs, 4000))
                 Log.d(TAG, "Connected via explicit Wi-Fi Network socket to $host:$port")
@@ -255,6 +256,7 @@ object AdbTlsCertGenerator {
 
     val defaultSocket = Socket()
     defaultSocket.tcpNoDelay = true
+    defaultSocket.keepAlive = true
     defaultSocket.soTimeout = readTimeoutMs
     defaultSocket.connect(addr, connectTimeoutMs)
     return defaultSocket

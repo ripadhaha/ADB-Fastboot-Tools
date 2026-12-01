@@ -14,10 +14,11 @@
     <!-- Install APKs pulled from connected ADB target onto this device -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Ongoing Background Process Notifications & Foreground Service (API 33+ / 34+) -->
+    <!-- Ongoing Background Process Notifications, Foreground Service & Sleep/Lock-Screen Execution -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Shizuku API Permissions -->
     <uses-permission android:name="moe.shizuku.manager.permission.API" />

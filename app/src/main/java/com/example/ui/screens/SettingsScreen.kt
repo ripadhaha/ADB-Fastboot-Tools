@@ -55,6 +55,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
 import com.example.R
+import com.example.service.OperationTaskTracker
 import com.example.ui.components.FuturisticCard
 import com.example.ui.theme.*
 import com.example.viewmodel.MainViewModel
@@ -63,6 +64,7 @@ private enum class SettingsSection {
   LANGUAGE,
   THEME,
   AMBIENT_EFFECT,
+  BACKGROUND_SLEEP,
   ABOUT,
   DEVELOPER,
   DONATION,
@@ -147,6 +149,11 @@ fun SettingsScreen(
             onSelectType = { viewModel.setAmbientEffectType(it) },
             onSpeedChange = { viewModel.setAmbientEffectSpeed(it) }
           )
+          BackgroundSleepModeCard(
+            context = context,
+            expanded = expandedSection == SettingsSection.BACKGROUND_SLEEP,
+            onToggleExpand = { toggleSection(SettingsSection.BACKGROUND_SLEEP) }
+          )
           Spacer(modifier = Modifier.height(12.dp))
         }
 
@@ -218,6 +225,11 @@ fun SettingsScreen(
           onToggleEnabled = { viewModel.setAmbientEffectEnabled(it) },
           onSelectType = { viewModel.setAmbientEffectType(it) },
           onSpeedChange = { viewModel.setAmbientEffectSpeed(it) }
+        )
+        BackgroundSleepModeCard(
+          context = context,
+          expanded = expandedSection == SettingsSection.BACKGROUND_SLEEP,
+          onToggleExpand = { toggleSection(SettingsSection.BACKGROUND_SLEEP) }
         )
         AboutApplicationCard(
           expanded = expandedSection == SettingsSection.ABOUT,
@@ -875,6 +887,163 @@ private fun AmbientEffectCard(
                 overflow = TextOverflow.Ellipsis
               )
             }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun BackgroundSleepModeCard(
+  context: Context,
+  expanded: Boolean,
+  onToggleExpand: () -> Unit
+) {
+  var isUnrestricted by remember {
+    mutableStateOf(OperationTaskTracker.isIgnoringBatteryOptimizations(context))
+  }
+  val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner) {
+    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+      if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        isUnrestricted = OperationTaskTracker.isIgnoringBatteryOptimizations(context)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  val accentColor = if (isUnrestricted) LaserGreen else NeonCyan
+
+  CollapsibleSettingsCard(
+    icon = Icons.Default.Bedtime,
+    accentColor = accentColor,
+    title = tr("Mode Sleep & Lock Screen", "Sleep & Lock Screen Mode"),
+    subtitle = tr(
+      "Tetap proses saat layar mati / terkunci",
+      "Keep processes running when screen is off / locked"
+    ),
+    summaryBadge = if (isUnrestricted) tr("OPTIMAL", "OPTIMAL") else tr("AKTIF", "ACTIVE"),
+    expanded = expanded,
+    testTagKey = "background_sleep",
+    onToggleExpand = onToggleExpand
+  ) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = LaserGreen.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, LaserGreen.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Row(
+          modifier = Modifier.padding(12.dp),
+          verticalAlignment = Alignment.Top,
+          horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          Icon(
+            imageVector = Icons.Default.CheckCircle,
+            contentDescription = null,
+            tint = LaserGreen,
+            modifier = Modifier.size(18.dp)
+          )
+          Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+              text = tr("CPU & Wi-Fi WakeLock Otomatis Aktif", "Auto CPU & Wi-Fi WakeLock Active"),
+              color = TextPrimary,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Bold
+            )
+            Text(
+              text = tr(
+                "Saat proses flash, upload, download, atau install berjalan, CPU dan Wi-Fi tetap aktif meski layar dimatikan/terkunci dan otomatis dilepas kembali saat proses selesai.",
+                "While flashing, uploading, downloading, or installing, CPU and Wi-Fi stay awake even when the screen turns off or locks, and release automatically when done."
+              ),
+              color = TextSecondary,
+              fontSize = 11.sp,
+              lineHeight = 15.sp
+            )
+          }
+        }
+      }
+
+      Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = CyberSurfaceElevated.copy(alpha = 0.55f),
+        border = BorderStroke(
+          1.dp,
+          if (isUnrestricted) LaserGreen.copy(alpha = 0.4f) else PlasmaAmber.copy(alpha = 0.45f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Column(
+          modifier = Modifier.padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = tr("Optimasi Baterai HP", "Battery Optimization"),
+              color = TextPrimary,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Bold
+            )
+            Text(
+              text = if (isUnrestricted) tr("Tanpa Batasan", "Unrestricted") else tr("Dibatasi Sistem", "Restricted"),
+              color = if (isUnrestricted) LaserGreen else PlasmaAmber,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.Bold,
+              fontFamily = FontFamily.Monospace
+            )
+          }
+
+          Text(
+            text = if (isUnrestricted) {
+              tr(
+                "Aplikasi sudah bebas dari pembatasan baterai sistem. Proses panjang tetap aman berjalan saat HP dalam mode sleep.",
+                "App is exempt from system battery restrictions. Long operations remain safe during sleep mode."
+              )
+            } else {
+              tr(
+                "Pada beberapa merek HP (Xiaomi, Samsung, Oppo, Vivo), disarankan memilih 'Tanpa Batasan / Jangan Optimalkan' agar sistem tidak mematikan proses panjang saat layar terkunci.",
+                "On some OEMs (Xiaomi, Samsung, Oppo, Vivo), setting Battery to 'Unrestricted / Don't Optimize' is recommended so the OS doesn't kill long tasks while locked."
+              )
+            },
+            color = TextSecondary,
+            fontSize = 11.sp,
+            lineHeight = 15.sp
+          )
+
+          Button(
+            onClick = { OperationTaskTracker.openBatteryOptimizationSettings(context) },
+            colors = ButtonDefaults.buttonColors(
+              containerColor = if (isUnrestricted) CyberSurfaceElevated else NeonCyan,
+              contentColor = if (isUnrestricted) TextPrimary else CyberVoid
+            ),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("open_battery_optimization_settings_button")
+          ) {
+            Icon(
+              imageVector = Icons.Default.BatteryChargingFull,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = if (isUnrestricted) {
+                tr("Kelola Pengaturan Baterai", "Manage Battery Settings")
+              } else {
+                tr("Atur Baterai Tanpa Batasan", "Set Battery to Unrestricted")
+              },
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Bold
+            )
           }
         }
       }
