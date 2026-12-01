@@ -1,0 +1,8 @@
+{
+  "name": "ADB  Fastboot Tools",
+  "description": "A futuristic flashing tool for Android devices with fastboot, ADB shell, partition flasher, and device controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
